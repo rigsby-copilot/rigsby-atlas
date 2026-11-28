@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Explorer</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#fff; --fg:#111827; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --warn:#b45309; --bad:#b91c1c; --ok:#15803d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111827; --fg:#f3f4f6; --muted:#9ca3af; --line:#374151; } }
+  html, body { margin:0; height:100%; font:13px/1.4 system-ui, -apple-system, sans-serif; color:var(--fg); background:var(--bg); }
+  #map { position:absolute; inset:0; }
+  #panel { position:absolute; z-index:1000; top:12px; left:12px; width:310px; max-height:calc(100% - 24px); overflow:auto;
+           background:var(--bg); border:1px solid var(--line); border-radius:10px; box-shadow:0 2px 12px rgba(0,0,0,.18); }
+  #panel section { padding:10px 12px; border-bottom:1px solid var(--line); }
+  #panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 6px; }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  button, select, input[type=text] { font:inherit; padding:5px 9px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; }
+  .list { max-height:150px; overflow:auto; margin-top:4px; }
+  .item { padding:4px 6px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+  .item:hover { background:rgba(37,99,235,.08); }
+  .muted { color:var(--muted); }
+  .big { font-size:22px; font-weight:600; }
+  #banner { position:absolute; z-index:1000; top:12px; left:50%; transform:translateX(-50%); padding:8px 14px; border-radius:8px;
+            color:#fff; font-weight:600; display:none; box-shadow:0 2px 10px rgba(0,0,0,.25); max-width:60vw; text-align:center; }
+  #legend { position:absolute; z-index:1000; bottom:22px; right:12px; background:var(--bg); padding:8px 10px; border-radius:8px; border:1px solid var(--line); }
+  .sw { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  @media (max-width: 640px) { #panel { width:auto; right:12px; max-height:45%; } #legend { display:none; } }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="banner"></div>
+<div id="panel">
+  <section>
+    <h2>Exploration</h2>
+    <div class="row"><span class="big" id="pct">–</span><span class="muted" id="km"></span></div>
+    <div class="muted" id="counts"></div>
+  </section>
+  <section>
+    <h2>Live ride</h2>
+    <div id="live" class="muted">No active ride. Start one from the phone.</div>
+  </section>
+  <section>
+    <h2>Navigate</h2>
+    <div class="row">
+      <select id="mode">
+        <option value="familiar">Familiar route</option>
+        <option value="balanced">Familiarity-aware</option>
+        <option value="exploration">Exploration</option>
+        <option value="normal">Normal</option>
+      </select>
+      <button id="pick">Pick destination</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button id="compare" disabled>Compare modes</button>
+      <button id="navstart" class="primary" disabled>Start</button>
+      <button id="navstop" disabled>Stop</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button id="cancelre" disabled>Cancel re-entry</button>
+      <button id="altre" disabled>Keep alternative</button>
+    </div>
+    <div id="navinfo" class="muted" style="margin-top:6px"></div>
+  </section>
+  <section>
+    <h2>Familiar routes</h2>
+    <div id="routes" class="list muted">None yet. Routes appear after you repeat a journey.</div>
+  </section>
+  <section>
+    <h2>Rides</h2>
+    <div class="row"><input type="file" id="gpx" accept=".gpx" style="max-width:190px"><span class="muted">Import GPX</span></div>
+    <div id="rides" class="list"></div>
+  </section>
+</div>
+<div id="legend"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(() => {
+  // ------------------------------------------------------------- auth / API
+  const qs = new URLSearchParams(location.search);
+  let token = qs.get('token');
+  try { if (token) localStorage.setItem('ce_token', token); else token = localStorage.getItem('ce_token'); } catch (e) {}
+  if (!token) token = prompt('City Explorer API token (printed when the server starts):') || '';
+  try { localStorage.setItem('ce_token', token); } catch (e) {}
+  if (qs.has('token')) history.replaceState(null, '', location.pathname);
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { ...opts, headers: { 'Authorization': 'Bearer ' + token,
+      ...(opts.body && !(opts.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
+    if (res.status === 401) { try { localStorage.removeItem('ce_token'); } catch (e) {} throw new Error('Invalid token; reload to enter it again'); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    return data;
+  }
+  const $ = id => document.getElementById(id);
+  const fmtKm = m => (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km';
+  const fmtMin = s => Math.round(s / 60) + ' min';
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  // -------------------------------------------------------------------- map
+  const map = L.map('map', { preferCanvas: true, zoomControl: false });
+  L.control.zoom({ position: 'bottomleft' }).addTo(map);
+  const tileUrl = qs.get('tiles') || 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  L.tileLayer(tileUrl, { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+  const renderer = L.canvas({ tolerance: 6 });
+
+  const unexploredLayer = L.layerGroup().addTo(map);
+  const familiarityLayer = L.layerGroup().addTo(map);
+  const routeLayer = L.layerGroup().addTo(map);
+  const rideLayer = L.layerGroup().addTo(map);
+  const liveLayer = L.layerGroup().addTo(map);
+  const navLayer = L.layerGroup().addTo(map);
+  L.control.layers(null, { 'Unexplored roads (zoom 15+)': unexploredLayer, 'Familiarity': familiarityLayer,
+    'Selected route': routeLayer, 'Ride path': rideLayer, 'Live': liveLayer, 'Navigation': navLayer },
+    { position: 'topright', collapsed: true }).addTo(map);
+
+  function roadStyle(p) {
+    return { color: p.colour, weight: p.traversal_count ? 4 : 2, opacity: p.traversal_count ? 0.9 : 0.45, renderer };
+  }
+  function addRoads(layer, fc) {
+    L.geoJSON(fc, { style: f => roadStyle(f.properties), onEachFeature: (f, l) => l.on('click', ev => roadPopup(f.properties.edge_id, ev.latlng)) })
+      .addTo(layer);
+  }
+  async function roadPopup(edgeId, latlng) {
+    try {
+      const p = (await api('/roads/' + encodeURIComponent(edgeId))).properties;
+      const last = p.last_travelled_at ? new Date(p.last_travelled_at).toLocaleDateString() : 'never';
+      const unknown = v => v == null ? '<span class="muted">unknown</span>' : esc(v);
+      L.popup().setLatLng(latlng).setContent(
+        `<b>${esc(p.name || 'Unnamed road')}</b><br>${esc(p.road_type || '')} · ${p.length} m<br>` +
+        `<b>${p.traversal_count}</b> traversal(s) this direction · ${esc(p.level)}<br>` +
+        (p.reverse_edge_id ? `Opposite direction: ${p.reverse_traversal_count}<br>` : '') +
+        `Recent: ${p.recent_traversal_count} · last travelled ${last}<br>` +
+        `Surface ${unknown(p.surface)} · width ${unknown(p.width)} · max speed ${unknown(p.max_speed)}`
+      ).openOn(map);
+    } catch (e) { alert(e.message); }
+  }
+
+  async function loadFamiliarity() {
+    const fc = await api('/roads/familiarity');
+    familiarityLayer.clearLayers();
+    addRoads(familiarityLayer, fc);
+    return fc;
+  }
+  let unexploredTimer;
+  async function loadUnexplored() {
+    unexploredLayer.clearLayers();
+    if (map.getZoom() < 15) return;
+    const b = map.getBounds();
+    try {
+      const fc = await api(`/roads/network?bbox=${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`);
+      addRoads(unexploredLayer, fc);
+    } catch (e) { console.warn(e); }
+  }
+  map.on('moveend', () => { clearTimeout(unexploredTimer); unexploredTimer = setTimeout(loadUnexplored, 250); });
+
+  // ------------------------------------------------------------ panels
+  async function loadStats() {
+    const s = await api('/stats');
+    const c = s.coverage;
+    $('pct').textContent = (c.explored_fraction * 100).toFixed(2) + '%';
+    $('km').textContent = `${c.explored_road_km} of ${c.total_road_km} km of roads`;
+    $('counts').textContent = `${s.rides} rides · ${s.edge_traversals} road passes · ${s.familiar_routes}/${s.routes} familiar routes`;
+    $('legend').innerHTML = '<b>Road familiarity</b><br>' + s.levels.map((l, i) =>
+      `<span class="sw" style="background:${l.colour}"></span>${l.min_count}${s.levels[i + 1] ? '–' + (s.levels[i + 1].min_count - 1) : '+'} · ${esc(l.label)}`).join('<br>');
+  }
+  async function loadRoutes() {
+    const { routes } = await api('/routes');
+    const el = $('routes');
+    if (!routes.length) return;
+    el.classList.remove('muted');
+    el.innerHTML = routes.map(r => `<div class="item" data-id="${r.id}"><span>${esc(r.name || 'Route ' + r.id.slice(0, 6))}
+      ${r.familiar ? '★' : ''}</span><span class="muted">${r.traversal_count}× · ${fmtKm(r.length_m)}</span></div>`).join('');
+    el.querySelectorAll('.item').forEach(it => it.onclick = () => showRoute(it.dataset.id));
+  }
+  let selectedRoute = null;
+  async function showRoute(id) {
+    const r = await api('/routes/' + id);
+    selectedRoute = r;
+    routeLayer.clearLayers();
+    const line = L.geoJSON(r.geometry, { style: { color: '#7c3aed', weight: 7, opacity: 0.55 } }).addTo(routeLayer);
+    L.circleMarker([r.origin.lat, r.origin.lon], { radius: 6, color: '#7c3aed' }).bindTooltip('Origin').addTo(routeLayer);
+    L.circleMarker([r.destination.lat, r.destination.lon], { radius: 6, color: '#7c3aed', fillOpacity: 1 }).bindTooltip('Destination').addTo(routeLayer);
+    map.fitBounds(line.getBounds(), { padding: [40, 40] });
+    $('navinfo').innerHTML = `Selected <b>${esc(r.name || 'route ' + r.id.slice(0, 6))}</b>: ${r.traversal_count} trips. ` +
+      `<a href="#" id="navroute">Navigate this route</a> · <a href="#" id="renroute">Rename</a>`;
+    $('navroute').onclick = e => { e.preventDefault(); startNavigation({ mode: 'familiar', route_id: r.id }); };
+    $('renroute').onclick = async e => { e.preventDefault(); const n = prompt('Route name', r.name || ''); if (n != null) { await api('/routes/' + r.id, { method: 'PATCH', body: JSON.stringify({ name: n }) }); loadRoutes(); } };
+  }
+  async function loadRides() {
+    const { rides } = await api('/rides?limit=30');
+    $('rides').innerHTML = rides.map(r => `<div class="item" data-id="${r.id}"><span>${esc(r.name || new Date(r.started_at).toLocaleString())}</span>
+      <span class="muted">${r.status === 'COMPLETED' ? fmtKm(r.distance || 0) : r.status}</span></div>`).join('') || '<span class="muted">No rides yet.</span>';
+    $('rides').querySelectorAll('.item').forEach(it => it.onclick = () => showRide(it.dataset.id));
+    const active = rides.find(r => r.status === 'RECORDING' || r.status === 'PAUSED');
+    if (active && !liveRide) followRide(active.id);
+  }
+  async function showRide(id) {
+    const p = await api(`/rides/${id}/path`);
+    rideLayer.clearLayers();
+    L.geoJSON(p.matched_edges, { style: f => ({ color: f.properties.inferred ? '#0891b2' : '#0e7490', weight: 5, dashArray: f.properties.inferred ? '4 6' : null }) }).addTo(rideLayer);
+    const raw = L.geoJSON(p.raw, { style: { color: '#ef4444', weight: 2, opacity: 0.8 } }).addTo(rideLayer);
+    if (p.observations.length) map.fitBounds(raw.getBounds(), { padding: [40, 40] });
+    const r = (await api('/rides/' + id)).ride;
+    L.popup().setLatLng(raw.getBounds().getCenter()).setContent(
+      `<b>${esc(r.name || 'Ride')}</b><br>${r.status} · ${r.observation_count} fixes · ${fmtKm(r.distance || 0)}<br>` +
+      `<a href="#" id="delride">Delete ride and its location data</a>`).openOn(map);
+    setTimeout(() => { const d = $('delride'); if (d) d.onclick = async e => { e.preventDefault();
+      if (confirm('Delete this ride and all its GPS observations? This cannot be undone.')) {
+        await api('/rides/' + id, { method: 'DELETE' }); rideLayer.clearLayers(); map.closePopup(); refreshAll(); } }; }, 0);
+  }
+  $('gpx').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f);
+    try {
+      const r = await api('/imports/gpx', { method: 'POST', body: fd });
+      alert(r.duplicate ? 'This GPX file was already imported.' :
+        `Imported: ${r.summary.matched}/${r.summary.observations} points matched, ${r.summary.traversals} road traversals.`);
+      refreshAll(); showRide(r.ride_id);
+    } catch (err) { alert(err.message); }
+    e.target.value = '';
+  };
+
+  // ------------------------------------------------------------- live ride
+  let liveRide = null, liveMarker = null, livePath = null, accCircle = null;
+  function followRide(id) {
+    liveRide = id;
+    liveLayer.clearLayers();
+    livePath = L.polyline([], { color: '#dc2626', weight: 4 }).addTo(liveLayer);
+    liveMarker = null;
+    api(`/rides/${id}/path`).then(p => {
+      livePath.setLatLngs(p.observations.map(o => [o.lat, o.lon]));
+      const last = p.observations[p.observations.length - 1];
+      if (last) updateMarker(last.lat, last.lon, last.accuracy, true);
+    });
+    $('live').innerHTML = `Following ride <b>${esc(id.slice(0, 8))}</b>`;
+    $('compare').disabled = !destination;
+  }
+  function updateMarker(lat, lon, acc, pan) {
+    if (!liveMarker) {
+      liveMarker = L.circleMarker([lat, lon], { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(liveLayer);
+      accCircle = L.circle([lat, lon], { radius: acc || 10, color: '#2563eb', weight: 1, fillOpacity: 0.08 }).addTo(liveLayer);
+      if (pan) map.setView([lat, lon], Math.max(map.getZoom() || 16, 16));
+    } else {
+      liveMarker.setLatLng([lat, lon]); accCircle.setLatLng([lat, lon]).setRadius(acc || 10);
+      if (!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
+    }
+  }
+
+  // ------------------------------------------------------------- navigation
+  let destination = null, destMarker = null, picking = false, session = null;
+  $('pick').onclick = () => { picking = true; map.getContainer().style.cursor = 'crosshair'; $('pick').textContent = 'Click the map…'; };
+  map.on('click', e => {
+    if (!picking) return;
+    picking = false; map.getContainer().style.cursor = ''; $('pick').textContent = 'Pick destination';
+    destination = { lat: e.latlng.lat, lon: e.latlng.lng };
+    if (destMarker) destMarker.remove();
+    destMarker = L.marker(e.latlng).bindTooltip('Destination').addTo(navLayer);
+    $('navstart').disabled = false; $('compare').disabled = !(liveMarker);
+  });
+  function origin() { return liveMarker ? { lat: liveMarker.getLatLng().lat, lon: liveMarker.getLatLng().lng } : null; }
+  $('compare').onclick = async () => {
+    const o = origin(); if (!o || !destination) return alert('Needs a live position and a destination');
+    const res = await api('/routing/compare', { method: 'POST', body: JSON.stringify({ origin: o, destination }) });
+    navLayer.eachLayer(l => { if (l !== destMarker) navLayer.removeLayer(l); });
+    const colours = { normal: '#111827', familiar: '#16a34a', balanced: '#2563eb', exploration: '#db2777' };
+    $('navinfo').innerHTML = Object.entries(res).map(([m, p]) => p.error ? `${m}: ${esc(p.error)}` :
+      `<span class="sw" style="background:${colours[m]}"></span><b>${m}</b> ${fmtKm(p.length_m)} · ${fmtMin(p.travel_time_s)} · ` +
+      `${Math.round(p.unexplored_fraction * 100)}% new`).join('<br>');
+    Object.entries(res).forEach(([m, p]) => p.geometry && L.geoJSON(p.geometry, { style: { color: colours[m], weight: 4, opacity: 0.7 } }).addTo(navLayer));
+  };
+  $('navstart').onclick = () => startNavigation({ mode: $('mode').value, destination, origin: origin() });
+  async function startNavigation(body) {
+    try {
+      const r = await api('/navigation/start', { method: 'POST', body: JSON.stringify(body) });
+      setSession(r.session);
+      if (r.events) r.events.forEach(handleEvent);
+    } catch (e) { alert(e.message); }
+  }
+  function setSession(s) {
+    session = s;
+    navLayer.eachLayer(l => { if (l !== destMarker) navLayer.removeLayer(l); });
+    if (!s) { $('navstop').disabled = $('cancelre').disabled = $('altre').disabled = true; banner(); return; }
+    L.geoJSON(s.route_geometry, { style: { color: '#16a34a', weight: 7, opacity: 0.6 } }).addTo(navLayer);
+    if (s.reentry) drawReentry(s.reentry);
+    $('navstop').disabled = false;
+    $('navinfo').textContent = `${s.mode} navigation · ${fmtKm(s.route_length_m)} · ${s.state}`;
+    stateBanner(s.state);
+  }
+  let reentryLayers = [];
+  function drawReentry(plan) {
+    reentryLayers.forEach(l => navLayer.removeLayer(l)); reentryLayers = [];
+    if (!plan) return;
+    const geo = plan.geometry ? L.geoJSON(plan.geometry, { style: { color: '#d946ef', weight: 6, dashArray: '10 8' } }).addTo(navLayer) : null;
+    const pt = L.circleMarker([plan.reentry_point.lat, plan.reentry_point.lon], { radius: 9, color: '#d946ef', fillOpacity: 1 })
+      .bindTooltip(`Rejoin here · ${Math.round(plan.distance_to_reentry_m)} m`, { permanent: true }).addTo(navLayer);
+    reentryLayers = [geo, pt].filter(Boolean);
+  }
+  const STATE_STYLE = {
+    FOLLOWING_FAMILIAR_ROUTE: ['On your familiar route', 'var(--ok)'],
+    DEVIATION_SUSPECTED: ['Checking: you may have left the route…', 'var(--warn)'],
+    DEVIATION_DETECTED: ['Off route — finding the best way back', 'var(--bad)'],
+    REENTRY_ROUTE_COMPUTED: ['Off route — follow the pink path to rejoin', 'var(--bad)'],
+    RETURNING_TO_FAMILIAR_ROUTE: ['Returning to your familiar route', '#7c3aed'],
+    REENTRY_UNAVAILABLE: ['Off route — no reachable re-entry point', 'var(--bad)'],
+    USER_CHOSE_ALTERNATIVE: ['Continuing on your alternative', '#374151'],
+    ROUTE_COMPLETED: ['Route completed', 'var(--ok)'],
+    ROUTE_CANCELLED: ['Navigation ended', '#374151'],
+  };
+  function stateBanner(state) {
+    const [text, colour] = STATE_STYLE[state] || [null];
+    banner(text, colour);
+    const deviated = ['REENTRY_ROUTE_COMPUTED', 'RETURNING_TO_FAMILIAR_ROUTE', 'REENTRY_UNAVAILABLE', 'DEVIATION_DETECTED'].includes(state);
+    $('cancelre').disabled = $('altre').disabled = !deviated;
+    if (state === 'FOLLOWING_FAMILIAR_ROUTE') drawReentry(null);
+  }
+  function banner(text, colour) {
+    const b = $('banner');
+    if (!text) { b.style.display = 'none'; return; }
+    b.textContent = text; b.style.background = colour; b.style.display = 'block';
+  }
+  $('navstop').onclick = async () => { if (session) { await api('/navigation/stop', { method: 'POST', body: JSON.stringify({ session_id: session.session_id }) }); setSession(null); } };
+  $('cancelre').onclick = async () => { if (session) { const r = await api(`/navigation/${session.session_id}/cancel-reentry`, { method: 'POST' }); setSession(null); banner('Navigation cancelled', '#374151'); } };
+  $('altre').onclick = async () => { if (session) { const r = await api(`/navigation/${session.session_id}/continue-alternative`, { method: 'POST' }); session = r.session; drawReentry(null); stateBanner(r.session.state); } };
+
+  // ------------------------------------------------------------- live events
+  function handleEvent(ev) {
+    switch (ev.type) {
+      case 'location':
+        if (liveRide !== ev.ride_id) followRide(ev.ride_id);
+        livePath.addLatLng([ev.lat, ev.lon]);
+        updateMarker(ev.lat, ev.lon, ev.accuracy, false);
+        $('live').innerHTML = `Ride <b>${esc(ev.ride_id.slice(0, 8))}</b> · ` + (ev.matched_road
+          ? `${esc(ev.matched_road.name || 'unnamed road')} (${ev.matched_road.traversal_count} past passes)`
+          : `<span class="muted">not on a mapped road</span>`);
+        break;
+      case 'route_recognized':
+        banner(`Recognised familiar route (${ev.traversal_count} trips)`, 'var(--ok)');
+        setSession(ev.session);
+        break;
+      case 'navigation_started': setSession(ev.session); break;
+      case 'navigation_state':
+        if (session && ev.session_id === session.session_id) { session.state = ev.state; stateBanner(ev.state);
+          $('navinfo').textContent = `${session.mode} navigation · ${ev.state} · ${ev.reason}`;
+          if (ev.state === 'ROUTE_CANCELLED') setTimeout(() => setSession(null), 2500); }
+        break;
+      case 'reentry':
+        if (ev.plan) api('/navigation/' + ev.session_id).then(r => drawReentry(r.session.reentry));
+        break;
+      case 'ride_status':
+        if (ev.status === 'COMPLETED') { if (liveRide === ev.ride_id) { liveRide = null; $('live').textContent = 'Ride finished and processed.'; } refreshAll(); }
+        else loadRides();
+        break;
+    }
+  }
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws/live?token=${encodeURIComponent(token)}`);
+    ws.onmessage = m => handleEvent(JSON.parse(m.data));
+    ws.onclose = () => setTimeout(connect, 3000);
+  }
+
+  async function refreshAll() {
+    await Promise.all([loadStats(), loadRoutes(), loadRides(), loadFamiliarity()]).catch(e => alert(e.message));
+  }
+  (async () => {
+    const cfg = await api('/config').catch(e => { alert(e.message); throw e; });
+    map.setView(cfg.map_center, 13);
+    const fc = await loadFamiliarity();
+    if (fc.features.length) map.fitBounds(L.geoJSON(fc).getBounds(), { padding: [30, 30], maxZoom: 15 });
+    await Promise.all([loadStats(), loadRoutes(), loadRides()]);
+    api('/navigation').then(r => r.sessions[0] && setSession(r.sessions[0]));
+    connect();
+  })();
+})();
+</script>
+</body>
+</html>

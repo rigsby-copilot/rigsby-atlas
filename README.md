@@ -1,0 +1,173 @@
+# City Explorer
+
+A personal, deterministic geospatial engine for Bengaluru. It records where you ride, measures how familiar
+you are with each road, learns the routes you repeat, notices when you leave one, and guides you back. It
+also plans routes that favour familiar roads, unexplored roads, or neither. No LLM is involved: every fact
+and route comes from the road graph and your own GPS history. See [specs.md](specs.md).
+
+```
+phone (Rigsby Operator app, or the /collector web page)
+        │  GPS fixes, buffered on the phone, each with a UUID
+        ▼
+city-explorer serve ──► raw observations (SQLite, never modified)
+        │                  └─► map matching ─► traversals ─► road familiarity
+        │                                   └─► journeys ─► route memory
+        ├─ live: matched road, route recognition, deviation, re-entry ──► WebSocket ──► browser map
+        └─ REST API ──► browser map, Rigsby agent, scripts
+```
+
+## Setup
+
+```bash
+uv sync
+uv run city-explorer download-network   # first run: reads the cached OSM graph (or downloads it) and builds the index
+uv run city-explorer serve              # prints the map URL with your API token
+```
+
+The first `download-network` builds `data/networks/bengaluru_drive.network.pkl` (about 15 s; 156k
+intersections, 395k directed road segments). After that, the server starts in about a second. Use
+`--refresh` to re-download from OpenStreetMap.
+
+Open the printed `http://localhost:8000/?token=…` link. Every data endpoint needs the token, which is
+generated once and stored in `data/api_token.txt` (mode 600), or can be set with `CITY_EXPLORER_TOKEN`.
+
+## Recording rides
+
+**With Rigsby (recommended).** The Rigsby Operator app records GPS in a foreground service (it keeps
+working with the screen locked), buffers fixes on the phone, and the laptop forwards them:
+
+```bash
+# Rigsby laptop, once:
+rigsby city setup --url http://127.0.0.1:8000      # paste the token from `city-explorer token`
+# On the phone: Rigsby app → Location recording → Start recording.
+rigsby location watch      # forwards fixes every 3 s while the phone is on the same network
+```
+
+Away from home Wi-Fi, the phone keeps buffering, and `watch` (or `rigsby location sync`) catches up when
+you're back. Rides are processed as soon as the phone reports the session stopped. Recording can also be
+started and stopped from the laptop (`rigsby location start|stop`), but Android 12+ usually refuses to start
+location recording for a backgrounded app, so start it on the phone.
+
+**Browser collector.** `city-explorer serve --https`, then open the printed `/collector` link on the phone
+(accept the self-signed certificate warning; phone browsers allow GPS only over HTTPS). It buffers in
+IndexedDB and retries, but browsers pause GPS when the screen locks.
+
+**GPX files.** `uv run city-explorer import-gpx rides/*.gpx`, or use the map's import button. Re-importing
+the same file is ignored.
+
+## The map
+
+- Roads coloured by how often you've travelled them in that direction: grey 0, blue 1–2, yellow 3–5,
+  orange 6–9, green 10+ (configurable). Unexplored roads appear at zoom 15 and above.
+- Click a road for its traversal count (each direction), recent count, last travelled date, and known
+  attributes. Unknown surface, width and speed are shown as unknown, never guessed.
+- The live ride: position, accuracy, path, and the road you're on.
+- Familiar routes: click one to show it, rename it, or navigate it.
+- Navigation: pick a destination, choose a mode, **Compare modes** or **Start**. A banner shows the
+  deviation state. On a confirmed deviation the re-entry path (pink, dashed) and the rejoin point appear,
+  with **Cancel re-entry** and **Keep alternative** buttons.
+- Rides: click to see the raw GPS path and the matched roads (dashed = inferred), or delete a ride and all
+  its location data.
+
+## How it works
+
+| Stage | What it does | Where |
+|---|---|---|
+| Ingestion | Observations are stored raw, idempotently by client UUID, and may arrive late or out of order. Late fixes for a finished ride trigger reprocessing. | `ingestion/`, `storage/gps_repository.py` |
+| Map matching | Nearest-edge matching weighted by GPS accuracy, direction of travel (device heading or neighbouring fixes, which picks the right side of a two-way street) and continuity. Unmatched fixes stay unmatched. | `core/map_matching.py` |
+| Traversals | Consecutive fixes on a road count once; single-fix GPS blips are removed; short gaps between non-adjacent roads are filled with the network path (marked *inferred*). Re-entering a road later counts again. | `core/traversals.py` |
+| Familiarity | Lifetime count, recent count (90 days), last travelled, per directed road segment. Rebuilt from traversals, so reprocessing never double-counts. | `storage/road_repository.py` |
+| Route memory | Rides are split into journeys at long stops. A route is created only when two journeys match (length-weighted overlap ≥ 80%), and is *familiar* from 3 trips. Direction matters; variants with the same origin and destination share a group; partial trips are recorded as partial. | `core/route_memory.py`, `services/processing.py` |
+| Recognition | During a live ride, 4+ consecutive roads (300 m+) that follow a familiar route start familiar-route tracking automatically. | `services/familiar_navigation.py` |
+| Deviation | Each fix is ON / NEAR (route road within GPS error in the same direction: inconclusive, which absorbs drift and parallel roads) / OFF / NO_INFO (stationary or poor accuracy). A deviation is confirmed after 3 OFF fixes and 40 m. | `core/route_alignment.py`, `core/deviation_detector.py` |
+| Re-entry | One Dijkstra search from the end of your current road scores candidate points *ahead* on the route by `1.3 × time to reach it + remaining route time`. Unreachable points are never chosen. It replans if you ignore the path for 100 m, and resumes tracking once you rejoin. | `core/reentry_planner.py` |
+| Routing | `travel time × known-quality factors × familiarity factor`. Modes: `familiar`, `balanced`, `exploration`, `normal`. Preference modes have a detour limit (1.6×, 1.25×, 1.5× the fastest time) and relax their preference to stay within it. | `core/routing.py` |
+
+All thresholds live in [config.py](src/city_explorer/config.py) and can be overridden with environment
+variables, e.g. `CITY_EXPLORER_ROUTE_FAMILIAR_THRESHOLD=5`.
+
+## API
+
+All endpoints except `/health` need `Authorization: Bearer <token>` (or `?token=`).
+
+```
+POST   /rides/start                {ride_id?, started_at?, name?}  idempotent on ride_id
+POST   /rides/{id}/observations    {observations: [{id, latitude, longitude, recorded_at, accuracy?, speed?, heading?, altitude?}]}
+POST   /rides/{id}/pause | resume | stop
+GET    /rides, /rides/{id}, /rides/{id}/path       DELETE /rides/{id}
+POST   /imports/gpx                multipart file
+
+GET    /roads/familiarity?bbox=    /roads/network?bbox=    /roads/near?lat&lon    /roads/{edge_id}
+GET    /stats                      /exploration/area?lat&lon&radius_m
+GET    /routes, /routes/{id}       PATCH/DELETE /routes/{id}     POST /routes/rebuild
+
+POST   /routing/plan | /routing/compare      {origin, destination, mode}
+POST   /navigation/start           {mode, destination? | route_id?, origin?, ride_id?}
+POST   /navigation/stop            {session_id}
+POST   /navigation/{id}/cancel-reentry | continue-alternative
+GET    /navigation, /navigation/{id}
+
+WS     /ws/rides/{ride_id}?token=   /ws/live?token=
+       events: location, route_recognized, navigation_started, navigation_state, navigation_progress, reentry, ride_status
+```
+
+Interactive docs: `http://localhost:8000/docs`.
+
+## Try it without riding
+
+```bash
+H=12.9784,77.6408; O=12.9352,77.6245        # Indiranagar → Koramangala
+for i in 1 2 3; do uv run city-explorer synth-gpx --from $H --to $O --seed $i --out /tmp/commute$i.gpx; done
+uv run city-explorer import-gpx /tmp/commute*.gpx          # creates a familiar route
+uv run city-explorer synth-gpx --from $H --to $O --mode exploration --out /tmp/explore.gpx
+uv run city-explorer serve
+# In the map: pick the route under "Familiar routes" → "Navigate this route", then:
+uv run city-explorer simulate /tmp/explore.gpx --outage-every 60 --shuffle --resend
+```
+
+The simulated ride leaves the familiar route, so the map shows the deviation and re-entry path. It also
+drops the network, reorders batches and resends some, and the ride still ends up with each fix stored once.
+Synthetic data is labelled `"source": "synthetic"`. Delete those rides (map → ride → delete) before
+relying on your statistics.
+
+Other commands: `stats`, `routes`, `reprocess` (rebuild everything from raw GPS, e.g. after changing
+matching settings), `token`.
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+Tests use a synthetic street grid, so they need no network or OSM data.
+
+## Limitations
+
+1. Map matching is nearest-edge with direction and continuity, not a full HMM. Flyovers and service roads
+   right next to main roads can still be matched to the wrong one; raw data is kept so `reprocess` can apply
+   a better matcher later.
+2. OSM in Bengaluru rarely tags surface or width, so quality-aware routing has little to work with; unknown
+   attributes are neutral. Travel times come from road-type defaults, not traffic.
+3. Exploration percentages use the `drive` network, which excludes footpaths and some service lanes.
+4. Navigation sessions live in server memory and end if the server restarts. Rides and routes are persisted.
+5. Area summaries use a bounding box around a point; there's no neighbourhood boundary data yet.
+6. Single user. The token is the only access control, so don't expose the server to the internet without a
+   tunnel that adds its own authentication.
+
+The earlier GPX-only prototype is kept in `archive/explorer-v0/`, and its database in `data/explorer.db`
+(it stored only counts, not raw GPS, so it isn't migrated).
+
+## Layout
+
+```
+src/city_explorer/
+  core/            deterministic engine: network + spatial index, matching, traversals, familiarity,
+                   route memory, alignment, deviation, re-entry, routing, navigation session
+  storage/         SQLite schema and repositories
+  ingestion/       GPX import, live observation validation
+  services/        Engine (single entry point), tracking, processing, navigation, routing, exploration
+  api/             FastAPI app, REST routers, WebSocket hub
+  visualization/   live_map/index.html (Leaflet map), live_map/collector.html (phone page)
+  tools/synth.py   synthetic tracks for tests and demos
+  intelligence/    reserved for future LLM/RAG consumers of the engine
+```

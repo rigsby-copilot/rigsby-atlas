@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ride Collector</title>
+<style>
+  :root { --bg:#fff; --fg:#111827; --muted:#6b7280; --line:#e5e7eb; --go:#15803d; --stop:#b91c1c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1220; --fg:#f3f4f6; --muted:#9ca3af; --line:#374151; } }
+  body { margin:0; padding:16px; font:16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  h1 { font-size:20px; margin:0 0 12px; }
+  button { font:inherit; font-size:20px; width:100%; padding:18px; border-radius:12px; border:0; color:#fff; margin:8px 0; }
+  #start { background:var(--go); } #stop { background:var(--stop); } #pause { background:#4b5563; }
+  button:disabled { opacity:.4; }
+  .grid { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin-top:12px; }
+  .grid div:nth-child(odd) { color:var(--muted); }
+  .note { color:var(--muted); font-size:13px; margin-top:16px; }
+  #state { font-weight:700; }
+</style>
+</head>
+<body>
+<h1>City Explorer · ride collector</h1>
+<div>Status: <span id="state">IDLE</span></div>
+<button id="start">Start ride</button>
+<button id="pause" disabled>Pause</button>
+<button id="stop" disabled>Stop ride</button>
+<div class="grid">
+  <div>Ride</div><div id="ride">–</div>
+  <div>Fixes recorded</div><div id="recorded">0</div>
+  <div>Waiting to upload</div><div id="pending">0</div>
+  <div>Last fix</div><div id="last">–</div>
+  <div>Connection</div><div id="net">–</div>
+</div>
+<p class="note">Fixes are saved on this phone first and uploaded in the background, so a dropped connection loses
+nothing; they upload when the connection returns. Each fix has a unique id, so re-sending is harmless. Browsers stop
+GPS when the screen locks: this page keeps the screen awake while recording. For tracking with the screen locked, use
+the Rigsby Operator app.</p>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const qs = new URLSearchParams(location.search);
+  let token = qs.get('token');
+  try { if (token) localStorage.setItem('ce_token', token); else token = localStorage.getItem('ce_token'); } catch (e) {}
+  if (!token) { token = prompt('API token') || ''; try { localStorage.setItem('ce_token', token); } catch (e) {} }
+
+  // ---------------------------------------------------------- IndexedDB queue
+  let db;
+  const openDb = () => new Promise((res, rej) => {
+    const r = indexedDB.open('ce-collector', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('fixes', { keyPath: 'id' }); r.result.createObjectStore('meta'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const tx = (store, mode, fn) => new Promise((res, rej) => {
+    const t = db.transaction(store, mode); const out = fn(t.objectStore(store));
+    t.oncomplete = () => res(out && out.result); t.onerror = () => rej(t.error);
+  });
+  const put = fix => tx('fixes', 'readwrite', s => s.put(fix));
+  const all = () => tx('fixes', 'readonly', s => s.getAll());
+  const del = ids => tx('fixes', 'readwrite', s => ids.forEach(id => s.delete(id)));
+  const meta = (k, v) => v === undefined ? tx('meta', 'readonly', s => s.get(k)) : tx('meta', 'readwrite', s => s.put(v, k));
+
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() :
+    'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+
+  async function api(path, body) {
+    const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token }, body: JSON.stringify(body || {}) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
+    return res.json();
+  }
+
+  let state = 'IDLE', rideId = null, watchId = null, recorded = 0, wakeLock = null, pendingStop = false;
+  function setState(s) {
+    state = s; $('state').textContent = s;
+    $('start').disabled = !(s === 'IDLE' || s === 'COMPLETED');
+    $('pause').disabled = !(s === 'RECORDING' || s === 'PAUSED');
+    $('pause').textContent = s === 'PAUSED' ? 'Resume' : 'Pause';
+    $('stop').disabled = !(s === 'RECORDING' || s === 'PAUSED');
+  }
+
+  function onFix(p) {
+    if (state !== 'RECORDING') return;
+    const c = p.coords;
+    const fix = { id: uuid(), ride_id: rideId, latitude: c.latitude, longitude: c.longitude,
+      recorded_at: new Date(p.timestamp).toISOString(), accuracy: c.accuracy,
+      speed: c.speed, heading: Number.isFinite(c.heading) ? c.heading : null, altitude: c.altitude,
+      device_metadata: { source: 'browser-collector' } };
+    put(fix); recorded++;
+    $('recorded').textContent = recorded;
+    $('last').textContent = `${new Date(p.timestamp).toLocaleTimeString()} · ±${Math.round(c.accuracy)} m`;
+  }
+
+  let flushing = false;
+  async function flush() {
+    if (flushing || !db) return;
+    flushing = true;
+    try {
+      const fixes = await all();
+      $('pending').textContent = fixes.length;
+      const byRide = {};
+      fixes.forEach(f => (byRide[f.ride_id] = byRide[f.ride_id] || []).push(f));
+      for (const [rid, list] of Object.entries(byRide)) {
+        for (let i = 0; i < list.length; i += 200) {
+          const batch = list.slice(i, i + 200);
+          await api(`/rides/${rid}/observations`, { observations: batch.map(({ ride_id, ...o }) => o) });
+          await del(batch.map(f => f.id));
+        }
+      }
+      $('net').textContent = 'online · ' + new Date().toLocaleTimeString();
+      $('pending').textContent = (await all()).length;
+      if (pendingStop && state === 'UPLOADING' && !(await all()).length) {
+        await api(`/rides/${rideId}/stop`); pendingStop = false; await meta('ride', null); setState('COMPLETED');
+      }
+    } catch (e) {
+      $('net').textContent = 'offline, will retry (' + e.message + ')';
+    } finally { flushing = false; }
+  }
+
+  async function keepAwake() { try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state === 'RECORDING') keepAwake(); });
+
+  $('start').onclick = async () => {
+    if (!('geolocation' in navigator)) return alert('This browser has no GPS access. HTTPS is required on phones.');
+    rideId = uuid().replace(/-/g, '');
+    try { await api('/rides/start', { ride_id: rideId, started_at: new Date().toISOString() }); }
+    catch (e) { /* offline: the ride is created when we reconnect (see below) */ }
+    await meta('ride', rideId);
+    recorded = 0; setState('RECORDING'); $('ride').textContent = rideId.slice(0, 8);
+    startWatch();
+  };
+  function startWatch() {
+    if (watchId !== null) return;
+    watchId = navigator.geolocation.watchPosition(onFix, err => $('last').textContent = 'GPS error: ' + err.message,
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    keepAwake();
+  }
+  $('pause').onclick = async () => {
+    const resume = state === 'PAUSED';
+    setState(resume ? 'RECORDING' : 'PAUSED');
+    if (resume) startWatch();
+    api(`/rides/${rideId}/${resume ? 'resume' : 'pause'}`).catch(() => {});
+  };
+  $('stop').onclick = async () => {
+    if (!confirm('Stop this ride?')) return;
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    if (wakeLock) wakeLock.release().catch(() => {});
+    setState('STOPPED'); setState('UPLOADING'); pendingStop = true;
+    flush();
+  };
+
+  // Ensure the ride exists server-side even if we started offline.
+  const origFlush = flush;
+  flush = async () => { if (rideId) { try { await api('/rides/start', { ride_id: rideId }); } catch (e) {} } return origFlush(); };
+
+  openDb().then(async d => {
+    db = d;
+    const saved = await meta('ride');
+    if (saved) { rideId = saved; $('ride').textContent = saved.slice(0, 8) + ' (resumed)'; setState('PAUSED'); }
+    else setState('IDLE');
+    setInterval(flush, 3000); flush();
+  });
+  window.addEventListener('online', () => flush());
+})();
+</script>
+</body>
+</html>
