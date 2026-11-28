@@ -51,9 +51,9 @@ def cmd_serve(args):
         scheme = "https"
     ip = _lan_ip()
     print("\nAtlas is running.")
-    print(f"  Map:        {scheme}://localhost:{args.port}/?token={token}")
-    print(f"  Phone page: {scheme}://{ip}:{args.port}/collector?token={token}")
-    print(f"  API token:  {token}   (also in {s.token_path})")
+    print(f"  Map:        {scheme}://localhost:{args.port}/")
+    print(f"  Phone page: {scheme}://{ip}:{args.port}/collector")
+    print(f"  API token:  {token}   (also in {s.token_path}; the pages ask for it once)")
     if not args.https:
         print("  Note: phone browsers only allow GPS over HTTPS; use --https for the /collector page.")
     print()

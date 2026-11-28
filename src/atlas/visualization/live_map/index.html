@@ -27,6 +27,13 @@
             color:#fff; font-weight:600; display:none; box-shadow:0 2px 10px rgba(0,0,0,.25); max-width:60vw; text-align:center; }
   #legend { position:absolute; z-index:1000; bottom:22px; right:12px; background:var(--bg); padding:8px 10px; border-radius:8px; border:1px solid var(--line); }
   .sw { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  .signin { position:fixed; inset:0; z-index:5000; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.45); }
+  .signin form { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:12px; padding:18px; width:min(340px, calc(100vw - 32px));
+                 box-shadow:0 8px 30px rgba(0,0,0,.3); box-sizing:border-box; }
+  .signin h3 { margin:0 0 6px; } .signin p { margin:0 0 12px; color:var(--muted); }
+  .signin input { display:block; width:100%; box-sizing:border-box; font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--line);
+                  background:var(--bg); color:var(--fg); margin-bottom:10px; }
+  .signin button { width:100%; }
   @media (max-width: 640px) { #panel { width:auto; right:12px; max-height:45%; } #legend { display:none; } }
 </style>
 </head>
@@ -82,16 +89,53 @@
 (() => {
   // ------------------------------------------------------------- auth / API
   const qs = new URLSearchParams(location.search);
-  let token = qs.get('token');
-  try { if (token) localStorage.setItem('ce_token', token); else token = localStorage.getItem('ce_token'); } catch (e) {}
-  if (!token) token = prompt('Atlas API token (printed when the server starts):') || '';
-  try { localStorage.setItem('ce_token', token); } catch (e) {}
-  if (qs.has('token')) history.replaceState(null, '', location.pathname);
+  // The token is never kept in the page. It is sent once to /auth/login, which sets an HttpOnly session
+  // cookie for this host only; requests then carry the cookie, plus the X-Atlas-Request header that
+  // Atlas requires of cookie-authenticated writes (CSRF). Tokens in URLs are not accepted.
+  try { localStorage.removeItem('ce_token'); } catch (e) {}   // left by versions before cookies
+  if (new URLSearchParams(location.search).has('token')) {
+    const q = new URLSearchParams(location.search); q.delete('token');
+    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+  }
+  function askToken(message) {
+    return new Promise(resolve => {
+      const box = document.createElement('div');
+      box.className = 'signin';
+      box.innerHTML = '<form><h3>Atlas</h3><p></p><input type="password" name="token" autocomplete="current-password" '
+        + 'placeholder="API token" required><button type="submit">Sign in</button></form>';
+      box.querySelector('p').textContent = message;
+      document.body.appendChild(box);
+      const input = box.querySelector('input');
+      input.focus();
+      box.querySelector('form').onsubmit = e => { e.preventDefault(); const t = input.value.trim(); box.remove(); resolve(t); };
+    });
+  }
+  async function signIn() {
+    let message = 'Enter the API token (on the server: atlas token).';
+    for (;;) {
+      const token = await askToken(message);
+      const res = await fetch('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                               body: JSON.stringify({ token }) });
+      if (res.ok) return;
+      message = 'That token was not accepted. Try again.';
+    }
+  }
+  let signingIn = null;   // concurrent 401s share one sign-in
+  async function authFetch(path, opts = {}) {
+    const go = () => fetch(path, { ...opts, credentials: 'same-origin', headers: { 'X-Atlas-Request': '1', ...(opts.headers || {}) } });
+    let res = await go();
+    if (res.status === 401) {
+      signingIn = signingIn || signIn().finally(() => { signingIn = null; });
+      await signingIn;
+      res = await go();
+    }
+    return res;
+  }
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, { ...opts, headers: { 'Authorization': 'Bearer ' + token,
+    const res = await authFetch(path, { ...opts, headers: {
       ...(opts.body && !(opts.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
-    if (res.status === 401) { try { localStorage.removeItem('ce_token'); } catch (e) {} throw new Error('Invalid token; reload to enter it again'); }
+    if (res.status === 401) throw new Error('Not signed in; reload to enter the token again');
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || res.statusText);
     return data;
@@ -359,7 +403,7 @@
   }
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/ws/live?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`${proto}://${location.host}/ws/live`);   // the session cookie authenticates it
     ws.onmessage = m => handleEvent(JSON.parse(m.data));
     ws.onclose = () => setTimeout(connect, 3000);
   }

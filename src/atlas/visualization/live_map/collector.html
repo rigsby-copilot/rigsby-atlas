@@ -16,6 +16,13 @@
   .grid div:nth-child(odd) { color:var(--muted); }
   .note { color:var(--muted); font-size:13px; margin-top:16px; }
   #state { font-weight:700; }
+  .signin { position:fixed; inset:0; z-index:5000; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.45); }
+  .signin form { background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:12px; padding:18px; width:min(340px, calc(100vw - 32px));
+                 box-shadow:0 8px 30px rgba(0,0,0,.3); box-sizing:border-box; }
+  .signin h3 { margin:0 0 6px; } .signin p { margin:0 0 12px; color:var(--muted); }
+  .signin input { display:block; width:100%; box-sizing:border-box; font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--line);
+                  background:var(--bg); color:var(--fg); margin-bottom:10px; }
+  .signin button { width:100%; background:var(--go); }
 </style>
 </head>
 <body>
@@ -34,14 +41,52 @@
 <p class="note">Fixes are saved on this phone first and uploaded in the background, so a dropped connection loses
 nothing; they upload when the connection returns. Each fix has a unique id, so re-sending is harmless. Browsers stop
 GPS when the screen locks: this page keeps the screen awake while recording. For tracking with the screen locked, use
-the Rigsby Operator app.</p>
+the Atlas app.</p>
 <script>
 (() => {
   const $ = id => document.getElementById(id);
-  const qs = new URLSearchParams(location.search);
-  let token = qs.get('token');
-  try { if (token) localStorage.setItem('ce_token', token); else token = localStorage.getItem('ce_token'); } catch (e) {}
-  if (!token) { token = prompt('API token') || ''; try { localStorage.setItem('ce_token', token); } catch (e) {} }
+  // The token is never kept in the page. It is sent once to /auth/login, which sets an HttpOnly session
+  // cookie for this host only; requests then carry the cookie, plus the X-Atlas-Request header that
+  // Atlas requires of cookie-authenticated writes (CSRF). Tokens in URLs are not accepted.
+  try { localStorage.removeItem('ce_token'); } catch (e) {}   // left by versions before cookies
+  if (new URLSearchParams(location.search).has('token')) {
+    const q = new URLSearchParams(location.search); q.delete('token');
+    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : ''));
+  }
+  function askToken(message) {
+    return new Promise(resolve => {
+      const box = document.createElement('div');
+      box.className = 'signin';
+      box.innerHTML = '<form><h3>Atlas</h3><p></p><input type="password" name="token" autocomplete="current-password" '
+        + 'placeholder="API token" required><button type="submit">Sign in</button></form>';
+      box.querySelector('p').textContent = message;
+      document.body.appendChild(box);
+      const input = box.querySelector('input');
+      input.focus();
+      box.querySelector('form').onsubmit = e => { e.preventDefault(); const t = input.value.trim(); box.remove(); resolve(t); };
+    });
+  }
+  async function signIn() {
+    let message = 'Enter the API token (on the server: atlas token).';
+    for (;;) {
+      const token = await askToken(message);
+      const res = await fetch('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                               body: JSON.stringify({ token }) });
+      if (res.ok) return;
+      message = 'That token was not accepted. Try again.';
+    }
+  }
+  let signingIn = null;   // concurrent 401s share one sign-in
+  async function authFetch(path, opts = {}) {
+    const go = () => fetch(path, { ...opts, credentials: 'same-origin', headers: { 'X-Atlas-Request': '1', ...(opts.headers || {}) } });
+    let res = await go();
+    if (res.status === 401) {
+      signingIn = signingIn || signIn().finally(() => { signingIn = null; });
+      await signingIn;
+      res = await go();
+    }
+    return res;
+  }
 
   // ---------------------------------------------------------- IndexedDB queue
   let db;
@@ -63,7 +108,7 @@ the Rigsby Operator app.</p>
     'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
 
   async function api(path, body) {
-    const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token }, body: JSON.stringify(body || {}) });
+    const res = await authFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.status);
     return res.json();
   }

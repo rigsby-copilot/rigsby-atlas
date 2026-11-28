@@ -68,7 +68,8 @@ curl https://server.atlas.rahulbaradol.in/health
 
 - **Atlas app on the phone:** server URL `https://server.atlas.rahulbaradol.in` and the token from
   `uv run atlas token`.
-- **Map in a browser:** `https://server.atlas.rahulbaradol.in/?token=<token>`.
+- **Map in a browser:** `https://server.atlas.rahulbaradol.in/`, then enter the token once (it sets a
+  30-day session cookie for this host; the page never stores the token).
 - **Rigsby** (on the same instance, from `~/rigsby/laptop`):
   `uv run rigsby-server atlas setup --url http://127.0.0.1:8000`, then paste the token.
 

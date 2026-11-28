@@ -21,15 +21,16 @@ atlas serve ──► raw observations (SQLite, never modified)
 ```bash
 uv sync
 uv run atlas download-network   # first run: reads the cached OSM graph (or downloads it) and builds the index
-uv run atlas serve              # prints the map URL with your API token
+uv run atlas serve              # prints the map URL and your API token
 ```
 
 The first `download-network` builds `data/networks/bengaluru_drive.network.pkl` (about 15 s; 156k
 intersections, 395k directed road segments). After that, the server starts in about a second. Use
 `--refresh` to re-download from OpenStreetMap.
 
-Open the printed `http://localhost:8000/?token=…` link. Every data endpoint needs the token, which is
-generated once and stored in `data/api_token.txt` (mode 600), or can be set with `ATLAS_TOKEN`.
+Open the printed `http://localhost:8000/` link and enter the token once. Every data endpoint needs the
+token, which is generated once and stored in `data/api_token.txt` (mode 600), or can be set with
+`ATLAS_TOKEN`.
 
 To run it on a server (EC2, behind nginx at `https://server.atlas.rahulbaradol.in`), see
 [deploy/README.md](deploy/README.md).
@@ -98,7 +99,15 @@ variables, e.g. `ATLAS_ROUTE_FAMILIAR_THRESHOLD=5`.
 
 ## API
 
-All endpoints except `/health` need `Authorization: Bearer <token>` (or `?token=`).
+All endpoints except `/health` and `/auth/*` need `Authorization: Bearer <token>` (the phone app,
+Rigsby, scripts) or a browser session cookie. Tokens in URLs are refused, since URLs end up in logs.
+
+Browser sessions: the map and `/collector` pages POST the token to `/auth/login`, which sets an
+`HttpOnly`, `SameSite=Strict`, host-only cookie (`__Host-atlas_session`, `Secure`, over HTTPS) valid for
+30 days; the pages never store the token. The cookie holds an expiry and an HMAC of it keyed by the
+token, so changing the token ends every session. Cookie-authenticated writes must send
+`X-Atlas-Request: 1`, and cookie-authenticated WebSockets must come from the same origin (CSRF).
+`POST /auth/logout` clears the cookie.
 
 ```
 POST   /rides/start                {ride_id?, started_at?, name?}  idempotent on ride_id
@@ -118,7 +127,8 @@ POST   /navigation/stop            {session_id}
 POST   /navigation/{id}/cancel-reentry | continue-alternative
 GET    /navigation, /navigation/{id}
 
-WS     /ws/rides/{ride_id}?token=   /ws/live?token=
+POST   /auth/login {token}   /auth/logout
+WS     /ws/rides/{ride_id}   /ws/live
        events: location, route_recognized, navigation_started, navigation_state, navigation_progress, reentry, ride_status
 ```
 
@@ -162,8 +172,8 @@ Tests use a synthetic street grid, so they need no network or OSM data.
 3. Exploration percentages use the `drive` network, which excludes footpaths and some service lanes.
 4. Navigation sessions live in server memory and end if the server restarts. Rides and routes are persisted.
 5. Area summaries use a bounding box around a point; there's no neighbourhood boundary data yet.
-6. Single user. The token is the only access control, so don't expose the server to the internet without a
-   tunnel that adds its own authentication.
+6. Single user. The token is the only access control: serve it only over HTTPS (see deploy/), and change
+   the token if it leaks (delete `data/api_token.txt` and restart).
 
 The earlier GPX-only prototype is kept in `archive/explorer-v0/`, and its database in `data/explorer.db`
 (it stored only counts, not raw GPS, so it isn't migrated).

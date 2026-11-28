@@ -28,7 +28,53 @@ def test_auth_required(client):
     assert client.get("/stats").status_code == 401
     assert client.get("/stats", headers={"Authorization": "Bearer nope"}).status_code == 401
     assert client.get("/stats", headers=H).status_code == 200
-    assert client.get(f"/stats?token={TOKEN}").status_code == 200
+    # Tokens in URLs end up in logs, so they are refused.
+    assert client.get(f"/stats?token={TOKEN}").status_code == 401
+
+
+def test_browser_signs_in_with_a_session_cookie(client):
+    assert client.post("/auth/login", json={"token": "nope"}).status_code == 401
+    r = client.post("/auth/login", json={"token": TOKEN})
+    assert r.status_code == 204
+    cookie = r.headers["set-cookie"].lower()
+    for flag in ("httponly", "samesite=strict", "path=/", "max-age="):
+        assert flag in cookie
+    assert "domain=" not in cookie            # host-only: sent to this exact host and nothing else
+    assert TOKEN not in r.headers["set-cookie"]  # the cookie is a signed session, not the token
+    assert client.get("/stats").status_code == 200
+    # Writes with only the cookie need the CSRF header that another site cannot add.
+    assert client.post("/rides/start", json={"ride_id": "c1"}).status_code == 403
+    assert client.post("/rides/start", json={"ride_id": "c1"}, headers={"X-Atlas-Request": "1"}).status_code == 200
+    assert client.post("/auth/logout").status_code == 204
+    assert client.get("/stats").status_code == 401
+
+
+def test_secure_cookie_over_https(engine):
+    with TestClient(create_app(engine, token=TOKEN), base_url="https://atlas.test") as c:
+        cookie = c.post("/auth/login", json={"token": TOKEN}).headers["set-cookie"]
+    assert cookie.startswith("__Host-atlas_session=") and "secure" in cookie.lower()
+
+
+def test_sessions_expire_and_end_when_the_token_changes():
+    from atlas.api.deps import SESSION_SECONDS, new_session, session_ok
+    value = new_session(TOKEN, now=1000)
+    assert session_ok(TOKEN, value, now=1000 + SESSION_SECONDS - 1)
+    assert not session_ok(TOKEN, value, now=1000 + SESSION_SECONDS + 1)
+    assert not session_ok("another-token", value, now=1001)
+    expires, signature = value.split(".")
+    assert not session_ok(TOKEN, f"{int(expires) + 10**6}.{signature}", now=1001)  # extended expiry
+    assert not session_ok(TOKEN, "garbage", now=1001)
+
+
+def test_websocket_with_cookie_needs_same_origin(client):
+    from starlette.websockets import WebSocketDisconnect
+    client.post("/auth/login", json={"token": TOKEN})
+    with client.websocket_connect("/ws/live", headers={"Origin": "http://testserver"}) as ws:
+        assert ws.receive_json()["type"] == "subscribed"
+    for origin in ({"Origin": "https://evil.example"}, {}):
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/ws/live", headers=origin) as ws:
+                ws.receive_json()
 
 
 def test_ride_flow_over_http(client, make_track):
@@ -83,7 +129,7 @@ def test_live_deviation_events_over_websocket(client, engine, make_track):
 
     client.post("/rides/start", json={"ride_id": "live"}, headers=H)
     detour = make_track(path_edges((2, 0), (2, 5), (5, 5)), ride_id="live", start=day(10))
-    with client.websocket_connect(f"/ws/rides/live?token={TOKEN}") as ws:
+    with client.websocket_connect("/ws/rides/live", headers=H) as ws:
         assert ws.receive_json()["type"] == "subscribed"
         for k in range(0, len(detour), 5):
             client.post("/rides/live/observations", json=payload(detour[k:k + 5]), headers=H)

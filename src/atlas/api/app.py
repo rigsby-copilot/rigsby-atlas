@@ -4,8 +4,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 
 from ..core.familiarity import levels
 from ..core.models import InvalidTransition
@@ -16,7 +17,12 @@ from ..services.familiar_navigation import NavigationError
 from ..services.routing_service import LocationNotOnNetwork
 from ..services.tracking_service import RideNotFound
 from . import location, navigation, rides, websocket
-from .deps import EventHub, load_or_create_token, require_token
+from .deps import (SECURE_SESSION_COOKIE, SESSION_COOKIE, SESSION_SECONDS, EventHub, token_ok,
+                   load_or_create_token, new_session, require_token)
+
+class LoginRequest(BaseModel):
+    token: str
+
 
 STATIC = Path(__file__).resolve().parent.parent / "visualization" / "live_map"
 
@@ -50,6 +56,25 @@ def create_app(engine: Engine | None = None, token: str | None = None) -> FastAP
         app.include_router(module.router, dependencies=secured)
     app.include_router(websocket.router)
 
+    @app.post("/auth/login", status_code=204)
+    def login(request: Request, body: LoginRequest):
+        """Browsers trade the token for a session cookie once (see deps.py)."""
+        if not token_ok(app.state.token, body.token.strip()):
+            raise HTTPException(status_code=401, detail="invalid API token")
+        response = Response(status_code=204)
+        secure = request.url.scheme == "https"
+        response.set_cookie(
+            SECURE_SESSION_COOKIE if secure else SESSION_COOKIE, new_session(app.state.token),
+            max_age=SESSION_SECONDS, path="/", secure=secure, httponly=True, samesite="strict")
+        return response
+
+    @app.post("/auth/logout", status_code=204)
+    def logout():
+        response = Response(status_code=204)
+        response.delete_cookie(SECURE_SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+        return response
+
     @app.get("/health")
     def health():
         e = app.state.engine
@@ -64,7 +89,7 @@ def create_app(engine: Engine | None = None, token: str | None = None) -> FastAP
             "modes": [m.value for m in navigation.NavigationMode],
         }
 
-    # Static pages carry no data; they ask for the token and call the API.
+    # Static pages carry no data; they sign in with the token (cookie) and call the API.
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(STATIC / "index.html")
