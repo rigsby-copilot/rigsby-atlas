@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Until City Explorer moves behind HTTPS (phase 3), it is usually reached as plain HTTP on the
+  Until Atlas moves behind HTTPS (phase 3), it is usually reached as plain HTTP on the
   user's own network (http://192.168.x.x:8000), so cleartext is allowed. The app makes no other
   outbound requests, and the token is sent only to the server URL the user typed in.
 -->

@@ -1,4 +1,4 @@
-# City Explorer
+# Atlas
 
 A personal, deterministic geospatial engine for Bengaluru. It records where you ride, measures how familiar
 you are with each road, learns the routes you repeat, notices when you leave one, and guides you back. It
@@ -6,10 +6,10 @@ also plans routes that favour familiar roads, unexplored roads, or neither. No L
 and route comes from the road graph and your own GPS history. See [specs.md](specs.md).
 
 ```
-phone (City Explorer Android app, or the /collector web page)
+phone (Atlas Android app, or the /collector web page)
         │  GPS fixes, buffered on the phone, each with a UUID
         ▼
-city-explorer serve ──► raw observations (SQLite, never modified)
+atlas serve ──► raw observations (SQLite, never modified)
         │                  └─► map matching ─► traversals ─► road familiarity
         │                                   └─► journeys ─► route memory
         ├─ live: matched road, route recognition, deviation, re-entry ──► WebSocket ──► browser map
@@ -20,8 +20,8 @@ city-explorer serve ──► raw observations (SQLite, never modified)
 
 ```bash
 uv sync
-uv run city-explorer download-network   # first run: reads the cached OSM graph (or downloads it) and builds the index
-uv run city-explorer serve              # prints the map URL with your API token
+uv run atlas download-network   # first run: reads the cached OSM graph (or downloads it) and builds the index
+uv run atlas serve              # prints the map URL with your API token
 ```
 
 The first `download-network` builds `data/networks/bengaluru_drive.network.pkl` (about 15 s; 156k
@@ -29,11 +29,14 @@ intersections, 395k directed road segments). After that, the server starts in ab
 `--refresh` to re-download from OpenStreetMap.
 
 Open the printed `http://localhost:8000/?token=…` link. Every data endpoint needs the token, which is
-generated once and stored in `data/api_token.txt` (mode 600), or can be set with `CITY_EXPLORER_TOKEN`.
+generated once and stored in `data/api_token.txt` (mode 600), or can be set with `ATLAS_TOKEN`.
+
+To run it on a server (EC2, behind nginx at `https://server.atlas.rahulbaradol.in`), see
+[deploy/README.md](deploy/README.md).
 
 ## Recording rides
 
-**With the City Explorer Android app (recommended).** The app in [android/](android/) records GPS in a
+**With the Atlas Android app (recommended).** The app in [android/](android/) records GPS in a
 foreground service (it keeps working with the screen locked), buffers every fix on the phone, and pushes
 it straight to this server. A fix is deleted from the phone only after the server has stored it, and
 every request is idempotent, so an offline stretch is simply uploaded later with nothing lost or stored
@@ -45,21 +48,21 @@ cd android && ./gradlew :app:installDebug      # with the phone connected over a
 ```
 
 On the phone: **Allow location**, enter the server URL (e.g. `http://192.168.1.20:8000`, or
-`http://10.0.2.2:8000` from the emulator) and the token from `city-explorer token`, **Save server**,
+`http://10.0.2.2:8000` from the emulator) and the token from `atlas token`, **Save server**,
 then **Start recording**. The screen shows the fixes waiting to upload, the last upload and the last
 error, with **Upload now** to retry at once.
 
 Android tests: `./gradlew :app:testDebugUnitTest` (pure rules and the upload pass against a fake server)
-and `android/scripts/e2e.sh` (the same upload code against a real, throwaway `city-explorer serve`,
+and `android/scripts/e2e.sh` (the same upload code against a real, throwaway `atlas serve`,
 including an offline stretch).
 
 Rides recorded earlier through Rigsby keep their `rigsby-` ids.
 
-**Browser collector.** `city-explorer serve --https`, then open the printed `/collector` link on the phone
+**Browser collector.** `atlas serve --https`, then open the printed `/collector` link on the phone
 (accept the self-signed certificate warning; phone browsers allow GPS only over HTTPS). It buffers in
 IndexedDB and retries, but browsers pause GPS when the screen locks.
 
-**GPX files.** `uv run city-explorer import-gpx rides/*.gpx`, or use the map's import button. Re-importing
+**GPX files.** `uv run atlas import-gpx rides/*.gpx`, or use the map's import button. Re-importing
 the same file is ignored.
 
 ## The map
@@ -90,8 +93,8 @@ the same file is ignored.
 | Re-entry | One Dijkstra search from the end of your current road scores candidate points *ahead* on the route by `1.3 × time to reach it + remaining route time`. Unreachable points are never chosen. It replans if you ignore the path for 100 m, and resumes tracking once you rejoin. | `core/reentry_planner.py` |
 | Routing | `travel time × known-quality factors × familiarity factor`. Modes: `familiar`, `balanced`, `exploration`, `normal`. Preference modes have a detour limit (1.6×, 1.25×, 1.5× the fastest time) and relax their preference to stay within it. | `core/routing.py` |
 
-All thresholds live in [config.py](src/city_explorer/config.py) and can be overridden with environment
-variables, e.g. `CITY_EXPLORER_ROUTE_FAMILIAR_THRESHOLD=5`.
+All thresholds live in [config.py](src/atlas/config.py) and can be overridden with environment
+variables, e.g. `ATLAS_ROUTE_FAMILIAR_THRESHOLD=5`.
 
 ## API
 
@@ -125,12 +128,12 @@ Interactive docs: `http://localhost:8000/docs`.
 
 ```bash
 H=12.9784,77.6408; O=12.9352,77.6245        # Indiranagar → Koramangala
-for i in 1 2 3; do uv run city-explorer synth-gpx --from $H --to $O --seed $i --out /tmp/commute$i.gpx; done
-uv run city-explorer import-gpx /tmp/commute*.gpx          # creates a familiar route
-uv run city-explorer synth-gpx --from $H --to $O --mode exploration --out /tmp/explore.gpx
-uv run city-explorer serve
+for i in 1 2 3; do uv run atlas synth-gpx --from $H --to $O --seed $i --out /tmp/commute$i.gpx; done
+uv run atlas import-gpx /tmp/commute*.gpx          # creates a familiar route
+uv run atlas synth-gpx --from $H --to $O --mode exploration --out /tmp/explore.gpx
+uv run atlas serve
 # In the map: pick the route under "Familiar routes" → "Navigate this route", then:
-uv run city-explorer simulate /tmp/explore.gpx --outage-every 60 --shuffle --resend
+uv run atlas simulate /tmp/explore.gpx --outage-every 60 --shuffle --resend
 ```
 
 The simulated ride leaves the familiar route, so the map shows the deviation and re-entry path. It also
@@ -168,7 +171,7 @@ The earlier GPX-only prototype is kept in `archive/explorer-v0/`, and its databa
 ## Layout
 
 ```
-src/city_explorer/
+src/atlas/
   core/            deterministic engine: network + spatial index, matching, traversals, familiarity,
                    route memory, alignment, deviation, re-entry, routing, navigation session
   storage/         SQLite schema and repositories

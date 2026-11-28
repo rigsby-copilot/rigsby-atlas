@@ -3,9 +3,9 @@ import random
 
 import pytest
 
-from city_explorer.core.models import InvalidTransition, RideStatus
-from city_explorer.ingestion.ride_manager import import_gpx
-from city_explorer.tools.synth import to_gpx
+from atlas.core.models import InvalidTransition, RideStatus
+from atlas.ingestion.ride_manager import import_gpx
+from atlas.tools.synth import to_gpx
 
 from conftest import day, eid, path_edges
 

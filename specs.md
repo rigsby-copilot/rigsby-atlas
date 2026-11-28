@@ -1,4 +1,4 @@
-# City Explorer — Product & Technical Specification
+# Atlas — Product & Technical Specification
 
 **Status:** MVP specification  
 **Initial geography:** Bengaluru, India  
@@ -13,7 +13,7 @@
 
 ## 1. Product Vision
 
-City Explorer is a personal geospatial system that learns where the user travels, how familiar they are with different roads and areas, and uses that history to influence navigation.
+Atlas is a personal geospatial system that learns where the user travels, how familiar they are with different roads and areas, and uses that history to influence navigation.
 
 The system should do more than find the shortest route.
 
@@ -346,7 +346,7 @@ It should expose deterministic interfaces that can later be consumed by:
 
 Suggested project structure:
 
-    city-explorer/
+    atlas/
     │
     ├── ingestion/
     │   ├── gps_stream.py
@@ -695,4 +695,4 @@ The initial project is successful when:
 9. The system can detect a genuine deviation from that route.
 10. The system can calculate and display a suitable re-entry path.
 
-The long-term success criterion is that City Explorer becomes a deterministic, reusable geospatial engine that understands the user's movement history and can power multiple navigation and intelligence experiences.
+The long-term success criterion is that Atlas becomes a deterministic, reusable geospatial engine that understands the user's movement history and can power multiple navigation and intelligence experiences.

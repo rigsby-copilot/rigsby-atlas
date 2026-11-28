@@ -1,10 +1,10 @@
 """Deviation detection, re-entry planning and routing modes."""
-from city_explorer.core.deviation_detector import NavState
-from city_explorer.core.navigation import NavigationSession
-from city_explorer.core.reentry_planner import plan_reentry
-from city_explorer.core.routing import NavigationMode, plan_route
-from city_explorer.core.map_matching import MapMatcher
-from city_explorer.core.geo import bearing_deg
+from atlas.core.deviation_detector import NavState
+from atlas.core.navigation import NavigationSession
+from atlas.core.reentry_planner import plan_reentry
+from atlas.core.routing import NavigationMode, plan_route
+from atlas.core.map_matching import MapMatcher
+from atlas.core.geo import bearing_deg
 
 from conftest import day, eid, node, path_edges
 

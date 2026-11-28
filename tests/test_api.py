@@ -1,9 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from city_explorer.api.app import create_app
-from city_explorer.storage.database import to_iso
-from city_explorer.tools.synth import to_gpx
+from atlas.api.app import create_app
+from atlas.storage.database import to_iso
+from atlas.tools.synth import to_gpx
 
 from conftest import day, path_edges
 

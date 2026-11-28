@@ -1,0 +1,31 @@
+# systemd unit for Atlas. Install as /etc/systemd/system/atlas.service.
+# Written for the `ubuntu` user with the repo at /home/ubuntu/atlas; change User, Group and the
+# paths if yours differ. Listens on 127.0.0.1:8000 only; nginx terminates TLS in front of it
+# (deploy/nginx-atlas.conf). Data (SQLite, road network, API token) lives in <repo>/data.
+[Unit]
+Description=Atlas (road familiarity and navigation API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/atlas
+# Optional: ATLAS_TOKEN=... and other ATLAS_* overrides. Without ATLAS_TOKEN the token is
+# data/api_token.txt (created on first start).
+EnvironmentFile=-/etc/atlas/env
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/.local/bin/uv run --frozen atlas serve --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+# Loading the Bengaluru road network takes ~1 GB and a few seconds.
+TimeoutStartSec=120
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

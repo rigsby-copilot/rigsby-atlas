@@ -1,5 +1,5 @@
-from city_explorer.core.map_matching import MapMatcher
-from city_explorer.core.traversals import extract_traversals, split_journeys
+from atlas.core.map_matching import MapMatcher
+from atlas.core.traversals import extract_traversals, split_journeys
 
 from conftest import day, eid, path_edges
 
@@ -72,7 +72,7 @@ def test_long_stop_splits_journeys(network, settings, make_track):
     b = make_track(path_edges((1, 5), (4, 5)), start=a[-1].recorded_at)
     # Insert a 15-minute stationary period between them.
     from datetime import timedelta
-    from city_explorer.core.models import GPSObservation
+    from atlas.core.models import GPSObservation
     stay = [GPSObservation(f"s{i}", "r", a[-1].latitude, a[-1].longitude,
                            a[-1].recorded_at + timedelta(seconds=30 * i), accuracy=5, speed=0)
             for i in range(1, 31)]

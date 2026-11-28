@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.cityexplorer.recorder"
+    namespace = "com.atlas.recorder"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.cityexplorer.recorder"
+        applicationId = "com.atlas.recorder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -33,8 +33,8 @@ android {
     testOptions {
         unitTests.all {
             // The end-to-end test runs only when these are set (see scripts/e2e.sh).
-            it.environment("CITY_EXPLORER_E2E_URL", System.getenv("CITY_EXPLORER_E2E_URL") ?: "")
-            it.environment("CITY_EXPLORER_E2E_TOKEN", System.getenv("CITY_EXPLORER_E2E_TOKEN") ?: "")
+            it.environment("ATLAS_E2E_URL", System.getenv("ATLAS_E2E_URL") ?: "")
+            it.environment("ATLAS_E2E_TOKEN", System.getenv("ATLAS_E2E_TOKEN") ?: "")
             it.testLogging { events("passed", "skipped", "failed"); showStandardStreams = true }
         }
     }

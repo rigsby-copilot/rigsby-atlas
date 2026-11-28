@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "city-explorer-android"
+rootProject.name = "atlas-android"
 include(":app")

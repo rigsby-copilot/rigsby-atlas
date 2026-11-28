@@ -7,11 +7,11 @@ from datetime import datetime, timedelta, timezone
 import networkx as nx
 import pytest
 
-from city_explorer.config import Settings
-from city_explorer.core.network import RoadNetwork, make_edge_id
-from city_explorer.services.engine import Engine
-from city_explorer.storage.database import Database
-from city_explorer.tools.synth import synth_track
+from atlas.config import Settings
+from atlas.core.network import RoadNetwork, make_edge_id
+from atlas.services.engine import Engine
+from atlas.storage.database import Database
+from atlas.tools.synth import synth_track
 
 BASE_LAT, BASE_LON = 12.95, 77.58
 STEP = 0.001  # ~110 m between intersections
