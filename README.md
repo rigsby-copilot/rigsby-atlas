@@ -6,7 +6,7 @@ also plans routes that favour familiar roads, unexplored roads, or neither. No L
 and route comes from the road graph and your own GPS history. See [specs.md](specs.md).
 
 ```
-phone (Rigsby Operator app, or the /collector web page)
+phone (City Explorer Android app, or the /collector web page)
         │  GPS fixes, buffered on the phone, each with a UUID
         ▼
 city-explorer serve ──► raw observations (SQLite, never modified)
@@ -33,20 +33,27 @@ generated once and stored in `data/api_token.txt` (mode 600), or can be set with
 
 ## Recording rides
 
-**With Rigsby (recommended).** The Rigsby Operator app records GPS in a foreground service (it keeps
-working with the screen locked), buffers fixes on the phone, and the laptop forwards them:
+**With the City Explorer Android app (recommended).** The app in [android/](android/) records GPS in a
+foreground service (it keeps working with the screen locked), buffers every fix on the phone, and pushes
+it straight to this server. A fix is deleted from the phone only after the server has stored it, and
+every request is idempotent, so an offline stretch is simply uploaded later with nothing lost or stored
+twice. If the phone is offline when you stop, a background job finishes the upload and closes the ride
+once a network is back, even if Android has closed the app. Rides are named `phone-<session>`.
 
 ```bash
-# Rigsby laptop, once:
-rigsby city setup --url http://127.0.0.1:8000      # paste the token from `city-explorer token`
-# On the phone: Rigsby app → Location recording → Start recording.
-rigsby location watch      # forwards fixes every 3 s while the phone is on the same network
+cd android && ./gradlew :app:installDebug      # with the phone connected over adb
 ```
 
-Away from home Wi-Fi, the phone keeps buffering, and `watch` (or `rigsby location sync`) catches up when
-you're back. Rides are processed as soon as the phone reports the session stopped. Recording can also be
-started and stopped from the laptop (`rigsby location start|stop`), but Android 12+ usually refuses to start
-location recording for a backgrounded app, so start it on the phone.
+On the phone: **Allow location**, enter the server URL (e.g. `http://192.168.1.20:8000`, or
+`http://10.0.2.2:8000` from the emulator) and the token from `city-explorer token`, **Save server**,
+then **Start recording**. The screen shows the fixes waiting to upload, the last upload and the last
+error, with **Upload now** to retry at once.
+
+Android tests: `./gradlew :app:testDebugUnitTest` (pure rules and the upload pass against a fake server)
+and `android/scripts/e2e.sh` (the same upload code against a real, throwaway `city-explorer serve`,
+including an offline stretch).
+
+Rides recorded earlier through Rigsby keep their `rigsby-` ids.
 
 **Browser collector.** `city-explorer serve --https`, then open the printed `/collector` link on the phone
 (accept the self-signed certificate warning; phone browsers allow GPS only over HTTPS). It buffers in
@@ -97,6 +104,7 @@ POST   /rides/{id}/pause | resume | stop
 GET    /rides, /rides/{id}, /rides/{id}/path       DELETE /rides/{id}
 POST   /imports/gpx                multipart file
 
+GET    /location/latest            most recent fix (with age_s) and the ride recording now, if any
 GET    /roads/familiarity?bbox=    /roads/network?bbox=    /roads/near?lat&lon    /roads/{edge_id}
 GET    /stats                      /exploration/area?lat&lon&radius_m
 GET    /routes, /routes/{id}       PATCH/DELETE /routes/{id}     POST /routes/rebuild

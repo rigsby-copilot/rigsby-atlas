@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS gps_observations (
     device_metadata TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_obs_ride_time ON gps_observations(ride_id, recorded_at);
+CREATE INDEX IF NOT EXISTS idx_obs_time ON gps_observations(recorded_at);
 
 CREATE TABLE IF NOT EXISTS observation_matches (
     observation_id TEXT PRIMARY KEY REFERENCES gps_observations(id) ON DELETE CASCADE,

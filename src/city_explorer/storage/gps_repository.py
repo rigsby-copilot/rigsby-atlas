@@ -66,6 +66,12 @@ class GPSRepository:
         with self.db.connect() as c:
             return [_row_to_obs(r) for r in c.execute(q, args).fetchall()]
 
+    def latest(self) -> GPSObservation | None:
+        """The most recently recorded observation across all rides, or None."""
+        with self.db.connect() as c:
+            r = c.execute("SELECT * FROM gps_observations ORDER BY recorded_at DESC, id DESC LIMIT 1").fetchone()
+        return _row_to_obs(r) if r else None
+
     def count(self, ride_id: str | None = None) -> int:
         with self.db.connect() as c:
             if ride_id:

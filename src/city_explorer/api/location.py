@@ -1,9 +1,11 @@
-"""Roads, familiarity, exploration stats and stored routes."""
+"""Current position, roads, familiarity, exploration stats and stored routes."""
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from ..core.models import RideStatus
+from ..storage.database import to_iso, utcnow
 from .deps import engine_of, run
 
 router = APIRouter(tags=["roads & routes"])
@@ -19,6 +21,25 @@ def _bbox(raw: str | None):
     if len(parts) != 4:
         raise HTTPException(422, "bbox must be min_lon,min_lat,max_lon,max_lat")
     return parts
+
+
+@router.get("/location/latest")
+async def latest_location(request: Request):
+    """The most recent GPS fix from any source, and which ride (if any) is recording now.
+    Clients use it as "where the user is"; check age_s before trusting it as the current position."""
+    e = engine_of(request)
+    obs = await run(e.gps.latest)
+    open_rides = [r for status in (RideStatus.RECORDING, RideStatus.PAUSED)
+                  for r in await run(e.rides.list, status.value, 1)]
+    active = max(open_rides, key=lambda r: r.started_at) if open_rides else None
+    fix = None
+    if obs is not None:
+        fix = {
+            "id": obs.id, "ride_id": obs.ride_id, "latitude": obs.latitude, "longitude": obs.longitude,
+            "recorded_at": to_iso(obs.recorded_at), "accuracy": obs.accuracy, "speed": obs.speed,
+            "heading": obs.heading, "age_s": round((utcnow() - obs.recorded_at).total_seconds(), 1),
+        }
+    return {"fix": fix, "ride_active": active is not None, "active_ride_id": active.id if active else None}
 
 
 @router.get("/roads/familiarity")

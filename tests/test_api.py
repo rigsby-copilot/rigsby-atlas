@@ -118,3 +118,29 @@ def test_explicit_navigation_with_destination(client, make_track):
     assert session["ride_id"] == "n1" and session["route_edge_ids"]
     client.post("/navigation/stop", json={"session_id": session["session_id"]}, headers=H)
     assert client.get("/navigation", headers=H).json()["sessions"] == []
+
+
+def test_location_latest(client, make_track):
+    empty = client.get("/location/latest", headers=H).json()
+    assert empty == {"fix": None, "ride_active": False, "active_ride_id": None}
+
+    client.post("/rides/start", json={"ride_id": "done"}, headers=H)
+    client.post("/rides/done/observations",
+                json=payload(make_track(path_edges((1, 1), (1, 3)), ride_id="done", start=day(0))), headers=H)
+    client.post("/rides/done/stop", headers=H)
+    live = make_track(path_edges((4, 1), (4, 3)), ride_id="live", start=day(1))
+    client.post("/rides/start", json={"ride_id": "live"}, headers=H)
+    client.post("/rides/live/observations", json=payload(live), headers=H)
+
+    latest = client.get("/location/latest", headers=H).json()
+    newest = max(live, key=lambda o: o.recorded_at)
+    assert latest["ride_active"] and latest["active_ride_id"] == "live"
+    assert latest["fix"]["id"] == newest.id and latest["fix"]["ride_id"] == "live"
+    assert latest["fix"]["latitude"] == pytest.approx(newest.latitude)
+    assert latest["fix"]["age_s"] > 0
+
+    client.post("/rides/live/stop", headers=H)
+    after = client.get("/location/latest", headers=H).json()
+    assert not after["ride_active"] and after["active_ride_id"] is None
+    assert after["fix"]["id"] == newest.id
+    assert client.get("/location/latest").status_code == 401
