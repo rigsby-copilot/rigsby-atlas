@@ -24,7 +24,7 @@ change `User`, `Group` and the paths in `atlas.service`.
 ## 2. Code
 
 ```bash
-cd ~ && git clone https://github.com/Rahul-Baradol/city-explorer.git atlas && cd atlas
+cd ~ && git clone https://github.com/Rahul-Baradol/atlas.git && cd atlas
 uv sync --frozen
 ```
 
