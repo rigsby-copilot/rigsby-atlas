@@ -6,7 +6,7 @@ also plans routes that favour familiar roads, unexplored roads, or neither. No L
 and route comes from the road graph and your own GPS history. See [specs.md](specs.md).
 
 ```
-phone (Atlas Android app, or the /collector web page)
+phone (Rigsby Android's ride recording, or the /collector web page)
         │  GPS fixes, buffered on the phone, each with a UUID
         ▼
 atlas serve ──► raw observations (SQLite, never modified)
@@ -18,19 +18,27 @@ atlas serve ──► raw observations (SQLite, never modified)
 
 ## Setup
 
+From PyPI (published as `rigsby-atlas`; the command is `atlas`):
+
 ```bash
-uv sync
-uv run atlas download-network   # first run: reads the cached OSM graph (or downloads it) and builds the index
-uv run atlas serve              # prints the map URL and your API token
+pip install rigsby-atlas        # or: uv tool install rigsby-atlas / pipx install rigsby-atlas
+atlas download-network          # first run: downloads the OSM graph and builds the index
+atlas serve                     # prints the map URL and your API token
 ```
 
-The first `download-network` builds `data/networks/bengaluru_drive.network.pkl` (about 15 s; 156k
-intersections, 395k directed road segments). After that, the server starts in about a second. Use
+Or from this checkout: `uv sync`, then the same commands with `uv run atlas …`.
+
+Atlas keeps its data (the road network, your rides in `atlas.db`, the API token) in `ATLAS_HOME`. If
+that's not set, it uses `data/` when run from this checkout, or `~/.local/share/atlas` when installed
+with pip.
+
+The first `download-network` builds `networks/bengaluru_drive.network.pkl` in that folder (about 15 s;
+156k intersections, 395k directed road segments). After that, the server starts in about a second. Use
 `--refresh` to re-download from OpenStreetMap.
 
 Open the printed `http://localhost:8000/` link and enter the token once. Every data endpoint needs the
-token, which is generated once and stored in `data/api_token.txt` (mode 600), or can be set with
-`ATLAS_TOKEN`.
+token, which is generated once and stored in `api_token.txt` in the data folder (mode 600), or can be set
+with `ATLAS_TOKEN`.
 
 To run it on a server (EC2, behind nginx at `https://server.atlas.rahulbaradol.in`), see
 [deploy/README.md](deploy/README.md).
@@ -174,7 +182,7 @@ Tests use a synthetic street grid, so they need no network or OSM data.
 4. Navigation sessions live in server memory and end if the server restarts. Rides and routes are persisted.
 5. Area summaries use a bounding box around a point; there's no neighbourhood boundary data yet.
 6. Single user. The token is the only access control: serve it only over HTTPS (see deploy/), and change
-   the token if it leaks (delete `data/api_token.txt` and restart).
+   the token if it leaks (delete `api_token.txt` in the data folder and restart).
 
 The earlier GPX-only prototype is kept in `archive/explorer-v0/`, and its database in `data/explorer.db`
 (it stored only counts, not raw GPS, so it isn't migrated).

@@ -1,0 +1,64 @@
+# Tests on every pull request and push to main; on a version tag (v0.3.0), builds the package and
+# publishes it to PyPI as rigsby-atlas with the pypi environment's API token (PYPI_API_TOKEN; a release
+# waits for a reviewer's approval).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --python 3.12
+      - run: uv run pytest -q
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: The tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got=$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)
+          [ "$got" = "$want" ] || { echo "pyproject.toml is $got, the tag is $want"; exit 1; }
+      - name: Build and check
+        run: |
+          uv build --out-dir dist
+          uvx twine check --strict dist/*
+      - name: Install the wheel and run the command
+        run: |
+          uv venv /tmp/check --python 3.12
+          VIRTUAL_ENV=/tmp/check uv pip install dist/*.whl
+          ATLAS_HOME=/tmp/atlas-home /tmp/check/bin/atlas --help > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/rigsby-atlas/
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}

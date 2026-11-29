@@ -4,6 +4,10 @@ Every threshold the spec calls "configurable" lives here. Values can be
 overridden with environment variables prefixed ``ATLAS_`` (e.g.
 ``ATLAS_MAX_SNAP_DISTANCE_M=50``) or by constructing ``Settings``
 directly in code/tests.
+
+Where Atlas keeps its data (the road network, your rides in atlas.db, the API token, TLS files):
+``ATLAS_HOME`` if set; else ``data/`` in a source checkout (the repository's layout); else, when
+installed with pip, ``$XDG_DATA_HOME/atlas`` (``~/.local/share/atlas``).
 """
 from __future__ import annotations
 
@@ -12,6 +16,16 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def default_home() -> Path:
+    """The data folder: ATLAS_HOME, else the checkout's data/, else ~/.local/share/atlas (pip installs)."""
+    if home := os.environ.get("ATLAS_HOME", "").strip():
+        return Path(home).expanduser()
+    if (ROOT / "pyproject.toml").is_file() and (ROOT / "src" / "atlas").is_dir():
+        return ROOT / "data"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    return (Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share") / "atlas"
 
 
 def _env(name: str, default, cast):
@@ -28,13 +42,14 @@ def _env(name: str, default, cast):
 @dataclass
 class Settings:
     # ---- Paths -----------------------------------------------------------
-    data_dir: Path = ROOT / "data"
-    db_path: Path = ROOT / "data" / "atlas.db"
-    network_dir: Path = ROOT / "data" / "networks"
-    graphml_path: Path = ROOT / "data" / "networks" / "bengaluru_drive.graphml"
-    network_cache_path: Path = ROOT / "data" / "networks" / "bengaluru_drive.network.pkl"
-    token_path: Path = ROOT / "data" / "api_token.txt"
-    tls_dir: Path = ROOT / "data" / "tls"
+    # The others default to places in data_dir (see default_home); set any of them to override.
+    data_dir: Path = field(default_factory=default_home)
+    db_path: Path | None = None
+    network_dir: Path | None = None
+    graphml_path: Path | None = None
+    network_cache_path: Path | None = None
+    token_path: Path | None = None
+    tls_dir: Path | None = None
 
     # ---- Geography -------------------------------------------------------
     city: str = "Bengaluru, Karnataka, India"
@@ -111,6 +126,13 @@ class Settings:
     port: int = 8000
 
     def __post_init__(self):
+        self.data_dir = Path(self.data_dir)
+        self.db_path = self.db_path or self.data_dir / "atlas.db"
+        self.network_dir = self.network_dir or self.data_dir / "networks"
+        self.graphml_path = self.graphml_path or self.network_dir / "bengaluru_drive.graphml"
+        self.network_cache_path = self.network_cache_path or self.network_dir / "bengaluru_drive.network.pkl"
+        self.token_path = self.token_path or self.data_dir / "api_token.txt"
+        self.tls_dir = self.tls_dir or self.data_dir / "tls"
         for f in fields(self):
             if f.name.endswith(("_dir", "_path")):
                 continue
