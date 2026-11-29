@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# End-to-end test of the phone's upload code against a real `atlas serve`.
+# End-to-end test of the phone's upload code (Rigsby Android's Atlas ride recording) against a real
+# `atlas serve`. Give the path to a rigsby-android checkout:
+#
+#     RIGSBY_ANDROID=../rigsby-android scripts/android-e2e.sh
 #
 # Starts a throwaway server (temporary database, random token, its own port) so your real ride
 # history is never touched, runs AtlasE2ETest against it, then stops the server.
 # Needs the road network built once with `uv run atlas download-network`.
 set -euo pipefail
 
-here="$(cd "$(dirname "$0")/.." && pwd)"
-repo="$(cd "$here/.." && pwd)"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "${RIGSBY_ANDROID:?set RIGSBY_ANDROID to a rigsby-android checkout}" && pwd)"
 port="${PORT:-8765}"
 work="$(mktemp -d)"
 token="e2e-$(openssl rand -hex 12)"

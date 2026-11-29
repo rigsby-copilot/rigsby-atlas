@@ -2,6 +2,8 @@
 name = "atlas"
 version = "0.2.0"
 description = "A personal, deterministic geospatial engine for road familiarity, route memory and familiarity-aware navigation"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
   "osmnx>=2.0,<3",
@@ -25,7 +27,7 @@ dev = ["pytest>=8"]
 atlas = "atlas.cli:main"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
