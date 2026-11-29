@@ -37,25 +37,26 @@ To run it on a server (EC2, behind nginx at `https://server.atlas.rahulbaradol.i
 
 ## Recording rides
 
-**With the Atlas Android app (recommended).** The app in [android/](android/) records GPS in a
-foreground service (it keeps working with the screen locked), buffers every fix on the phone, and pushes
+**With Rigsby Android (recommended).** Ride recording is part of the
+[Rigsby Android](https://github.com/rigsby-copilot/rigsby-android) app (it was the separate Atlas
+app before). It records GPS in a foreground service (it keeps working with the screen locked), buffers every fix on the phone, and pushes
 it straight to this server. A fix is deleted from the phone only after the server has stored it, and
 every request is idempotent, so an offline stretch is simply uploaded later with nothing lost or stored
 twice. If the phone is offline when you stop, a background job finishes the upload and closes the ride
 once a network is back, even if Android has closed the app. Rides are named `phone-<session>`.
 
-```bash
-cd android && ./gradlew :app:installDebug      # with the phone connected over adb
-```
+Install it from its [releases](https://github.com/rigsby-copilot/rigsby-android/releases), or from a
+checkout of rigsby-android with `python3 install.py` (the phone connected over adb).
 
-On the phone: **Allow location**, enter the server URL (e.g. `http://192.168.1.20:8000`, or
+On the phone, open **Atlas: record rides**: **Allow location**, enter the server URL (e.g. `http://192.168.1.20:8000`, or
 `http://10.0.2.2:8000` from the emulator) and the token from `atlas token`, **Save server**,
 then **Start recording**. The screen shows the fixes waiting to upload, the last upload and the last
 error, with **Upload now** to retry at once.
 
-Android tests: `./gradlew :app:testDebugUnitTest` (pure rules and the upload pass against a fake server)
-and `android/scripts/e2e.sh` (the same upload code against a real, throwaway `atlas serve`,
-including an offline stretch).
+The phone code's tests live in rigsby-android (`./gradlew :app:testDebugUnitTest`: pure rules and the
+upload pass against a fake server). `RIGSBY_ANDROID=../rigsby-android scripts/android-e2e.sh` runs the
+same upload code against a real, throwaway `atlas serve` from this repository, including an offline
+stretch.
 
 Rides recorded earlier through Rigsby keep their `rigsby-` ids.
 
