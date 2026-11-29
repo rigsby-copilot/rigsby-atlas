@@ -193,3 +193,9 @@ src/atlas/
   tools/synth.py   synthetic tracks for tests and demos
   intelligence/    reserved for future LLM/RAG consumers of the engine
 ```
+
+## License
+
+GNU Affero General Public License v3.0 or later ([LICENSE](LICENSE)), like the rest of
+[Rigsby](https://github.com/rigsby-copilot). Road networks are downloaded from OpenStreetMap at run time
+(© OpenStreetMap contributors, ODbL) and aren't part of this repository.
