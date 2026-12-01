@@ -25,6 +25,9 @@
   .big { font-size:22px; font-weight:600; }
   #banner { position:absolute; z-index:1000; top:12px; left:50%; transform:translateX(-50%); padding:8px 14px; border-radius:8px;
             color:#fff; font-weight:600; display:none; box-shadow:0 2px 10px rgba(0,0,0,.25); max-width:60vw; text-align:center; }
+  #goto { position:absolute; z-index:1000; bottom:28px; left:50%; transform:translateX(-50%); padding:9px 16px; border-radius:999px;
+          background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; cursor:pointer; box-shadow:0 2px 10px rgba(0,0,0,.25); }
+  #goto[hidden] { display:none; }
   #legend { position:absolute; z-index:1000; bottom:22px; right:12px; background:var(--bg); padding:8px 10px; border-radius:8px; border:1px solid var(--line); }
   .sw { display:inline-block; width:18px; height:4px; border-radius:2px; vertical-align:middle; margin-right:6px; }
   .signin { position:fixed; inset:0; z-index:5000; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.45); }
@@ -82,6 +85,7 @@
     <div id="rides" class="list"></div>
   </section>
 </div>
+<button id="goto" type="button" hidden>Go to my location</button>
 <div id="legend"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -170,6 +174,7 @@
       .addTo(layer);
   }
   async function roadPopup(edgeId, latlng) {
+    stopFollowing();   // opening it may move the map
     try {
       const p = (await api('/roads/' + encodeURIComponent(edgeId))).properties;
       const last = p.last_travelled_at ? new Date(p.last_travelled_at).toLocaleDateString() : 'never';
@@ -229,6 +234,7 @@
     const line = L.geoJSON(r.geometry, { style: { color: '#7c3aed', weight: 7, opacity: 0.55 } }).addTo(routeLayer);
     L.circleMarker([r.origin.lat, r.origin.lon], { radius: 6, color: '#7c3aed' }).bindTooltip('Origin').addTo(routeLayer);
     L.circleMarker([r.destination.lat, r.destination.lon], { radius: 6, color: '#7c3aed', fillOpacity: 1 }).bindTooltip('Destination').addTo(routeLayer);
+    stopFollowing();
     map.fitBounds(line.getBounds(), { padding: [40, 40] });
     $('navinfo').innerHTML = `Selected <b>${esc(r.name || 'route ' + r.id.slice(0, 6))}</b>: ${r.traversal_count} trips. ` +
       `<a href="#" id="navroute">Navigate this route</a> · <a href="#" id="renroute">Rename</a>`;
@@ -248,6 +254,7 @@
     rideLayer.clearLayers();
     L.geoJSON(p.matched_edges, { style: f => ({ color: f.properties.inferred ? '#0891b2' : '#0e7490', weight: 5, dashArray: f.properties.inferred ? '4 6' : null }) }).addTo(rideLayer);
     const raw = L.geoJSON(p.raw, { style: { color: '#ef4444', weight: 2, opacity: 0.8 } }).addTo(rideLayer);
+    stopFollowing();
     if (p.observations.length) map.fitBounds(raw.getBounds(), { padding: [40, 40] });
     const r = (await api('/rides/' + id)).ride;
     L.popup().setLatLng(raw.getBounds().getCenter()).setContent(
@@ -276,24 +283,44 @@
     liveLayer.clearLayers();
     livePath = L.polyline([], { color: '#dc2626', weight: 4 }).addTo(liveLayer);
     liveMarker = null;
+    showGoto();
     api(`/rides/${id}/path`).then(p => {
       livePath.setLatLngs(p.observations.map(o => [o.lat, o.lon]));
       const last = p.observations[p.observations.length - 1];
-      if (last) updateMarker(last.lat, last.lon, last.accuracy, true);
+      if (last) updateMarker(last.lat, last.lon, last.accuracy);
     });
     $('live').innerHTML = `Following ride <b>${esc(id.slice(0, 8))}</b>`;
     $('compare').disabled = !destination;
   }
-  function updateMarker(lat, lon, acc, pan) {
-    if (!liveMarker) {
+  function updateMarker(lat, lon, acc) {
+    const first = !liveMarker;
+    if (first) {
       liveMarker = L.circleMarker([lat, lon], { radius: 8, color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }).addTo(liveLayer);
       accCircle = L.circle([lat, lon], { radius: acc || 10, color: '#2563eb', weight: 1, fillOpacity: 0.08 }).addTo(liveLayer);
-      if (pan) map.setView([lat, lon], Math.max(map.getZoom() || 16, 16));
     } else {
       liveMarker.setLatLng([lat, lon]); accCircle.setLatLng([lat, lon]).setRadius(acc || 10);
-      if (!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
     }
+    if (following) {
+      if (first) goToLive();
+      else if (!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
+    }
+    showGoto();
   }
+
+  // The map follows the live position only until the user moves it (or opens something elsewhere on it).
+  // After that it stays where they put it; the button takes them back and follows again.
+  let following = true;
+  function showGoto() { $('goto').hidden = following || !liveRide || !liveMarker; }
+  function stopFollowing() { if (following) { following = false; map.stop(); showGoto(); } }
+  function goToLive() { map.setView(liveMarker.getLatLng(), Math.max(map.getZoom() || 16, 16)); }
+  $('goto').onclick = () => { following = true; goToLive(); showGoto(); };
+  map.on('dragstart boxzoomend', () => { following = false; showGoto(); });
+  const mapEl = map.getContainer();
+  mapEl.addEventListener('wheel', stopFollowing, { capture: true, passive: true });
+  mapEl.addEventListener('dblclick', stopFollowing, true);
+  mapEl.addEventListener('touchstart', e => { if (e.touches.length > 1) stopFollowing(); }, { capture: true, passive: true });
+  mapEl.addEventListener('keydown', e => { if (/^(Arrow|[+=_-]$)/.test(e.key)) stopFollowing(); }, true);
+  mapEl.addEventListener('click', e => { if (e.target.closest('.leaflet-control-zoom')) stopFollowing(); }, true);
 
   // ------------------------------------------------------------- navigation
   let destination = null, destMarker = null, picking = false, session = null;
@@ -377,7 +404,7 @@
       case 'location':
         if (liveRide !== ev.ride_id) followRide(ev.ride_id);
         livePath.addLatLng([ev.lat, ev.lon]);
-        updateMarker(ev.lat, ev.lon, ev.accuracy, false);
+        updateMarker(ev.lat, ev.lon, ev.accuracy);
         $('live').innerHTML = `Ride <b>${esc(ev.ride_id.slice(0, 8))}</b> · ` + (ev.matched_road
           ? `${esc(ev.matched_road.name || 'unnamed road')} (${ev.matched_road.traversal_count} past passes)`
           : `<span class="muted">not on a mapped road</span>`);
@@ -396,7 +423,7 @@
         if (ev.plan) api('/navigation/' + ev.session_id).then(r => drawReentry(r.session.reentry));
         break;
       case 'ride_status':
-        if (ev.status === 'COMPLETED') { if (liveRide === ev.ride_id) { liveRide = null; $('live').textContent = 'Ride finished and processed.'; } refreshAll(); }
+        if (ev.status === 'COMPLETED') { if (liveRide === ev.ride_id) { liveRide = null; showGoto(); $('live').textContent = 'Ride finished and processed.'; } refreshAll(); }
         else loadRides();
         break;
     }

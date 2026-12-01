@@ -1,7 +1,7 @@
 [project]
 # Published as rigsby-atlas (the name `atlas` is taken on PyPI); the command and the package are `atlas`.
 name = "rigsby-atlas"
-version = "0.3.0"
+version = "0.3.1"
 description = "Atlas: a personal, deterministic engine for road familiarity, route memory and familiarity-aware navigation (part of Rigsby)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
